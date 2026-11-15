@@ -156,6 +156,32 @@ for (const c of news) {
 }
 if (!p && news.length) p = news[0];
 if (!p) return {err: "composer page missing"};
+// 先把模型切到 DeepSeek-V4.1-Flash（默认可能是更贵的 Kimi-K3.1-Pro）
+const modelNow = await p.evaluate(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const findTrigger = () => [...document.querySelectorAll("button")]
+    .find(b => /^(Kimi|DeepSeek|GLM|GPT|Claude)/.test((b.innerText || "").trim()) && b.innerText.trim().length < 40);
+  const trg = findTrigger();
+  if (!trg) return "no-trigger";
+  const before = trg.innerText.trim();
+  if (before === "DeepSeek-V4.1-Flash") return before;
+  trg.click();
+  await sleep(900);
+  for (let i = 0; i < 12; i++) {
+    const leaves = [...document.querySelectorAll("*")].filter(e =>
+      e.children.length === 0 && (e.textContent || "").trim() === "DeepSeek-V4.1-Flash");
+    if (leaves.length) {
+      let n = leaves[leaves.length - 1], hit = n;
+      while (n) { if (getComputedStyle(n).cursor === "pointer") { hit = n; break; } n = n.parentElement; }
+      hit.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true, view: window}));
+      await sleep(800);
+      const after = findTrigger();
+      return after ? after.innerText.trim() : "?";
+    }
+    await sleep(250);
+  }
+  return "no-option:" + before;
+});
 await p.evaluate(({b64}) => {
   const bin = atob(b64);
   const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
@@ -172,7 +198,7 @@ try {
 } catch (e) { err = String(e).slice(0, 200); }
 await p.waitForTimeout(14000);
 const body = await p.evaluate(() => (document.body.innerText || "").slice(-400));
-return {sent, err, url: p.url(), cancelled: body.includes("任务已取消"), tail: body.replace(/\s+/g, " ").slice(-160)};
+return {sent, err, model: modelNow, url: p.url(), cancelled: body.includes("任务已取消"), tail: body.replace(/\s+/g, " ").slice(-160)};
 """
 
 

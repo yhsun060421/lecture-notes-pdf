@@ -9,7 +9,18 @@ description: 把课程平台（ECNU 资源管理网页、网课站点等）上�
 
 核心思路：**画面与语音双线还原**。语音稿负责「老师说了什么」，视频关键帧负责「黑板上写了什么」，PPT 负责「课件呈现了什么」，三者交叉校验；语音稿里的同音错字一律以板书为准。
 
-## 三条硬约束（用户定死的，不满足就是做错了）
+## 四条硬约束（用户定死的，不满足就是做错了）
+
+### 约束零：模型——Tabbit 任务模式必须用 DeepSeek-V4.1-Flash，禁止 Kimi
+
+- **唯一做法**：每次在 Tabbit 提交生成任务，**点 Run 之前**先把 composer 下方的模型按钮切到 `DeepSeek-V4.1-Flash`。
+- **为什么**：`Kimi-K3.1-Pro` 是 Tabbit 新建会话的**默认模型**，单价明显更高。用户明确要求"不要用 Kimi 这个模型，因为它太贵了"。不检查模型 = 默认就在烧最贵的那个。
+- **禁止**：`Kimi-K3.1-Pro`、`Kimi-K3.1-Pro 新`、`Kimi-K3 专业版`。要换其他模型先问用户。
+- **脚本已内置**：`scripts/submit_to_tabbit.py` 的第 3 步在点 Run 之前自动切换，并把实际生效的模型名放进返回值的 `model` 字段。**每次提交后必须核对 `STEP3 {"model": "DeepSeek-V4.1-Flash"}`**；若返回 `no-trigger` / `no-option`，说明页面结构变了，停下排查，不要带着未知模型发送。
+- **坑**：
+  - 下拉选项要用**精确匹配**点击，`DeepSeek-V4.1-Flash` 和 `GLM-5.3-Flash` 容易点混。
+  - 下拉菜单会重新渲染，Playwright 的 `getByText(...).click()` 常报 `element was detached from the DOM`；改用 `page.evaluate` 里找叶子节点 + 最近 `cursor:pointer` 祖先 + `dispatchEvent(new MouseEvent("click", {bubbles:true}))` 才稳。
+  - 切换只在**下一轮**生效，已在生成中的那一轮无法中途改模型，已花的算力撤不回来——所以必须**提交前**切，不能事后补。
 
 ### 约束一：下载视频——把链接复制到 Motrix 这个软件里下载
 
