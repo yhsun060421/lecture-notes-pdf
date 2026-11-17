@@ -87,7 +87,11 @@ async function uploadOne(files) {
   await p.locator("button[aria-label='添加引用内容']").click({timeout: 15000});
   await p.waitForTimeout(1600);
   const w = p.waitForEvent("filechooser", {timeout: 12000}).catch(() => null);
-  await p.getByText("上传本地文件", {exact: true}).first().click({timeout: 10000});
+  // 标签页多的时候 @ 候选列表很长，「上传本地文件」被挤到面板底部，
+  // 普通 click 的可见性/稳定性检查会超时，先滚到位再强制点。
+  const up = p.getByText("上传本地文件", {exact: true}).first();
+  await up.scrollIntoViewIfNeeded({timeout: 5000}).catch(() => {});
+  await up.click({timeout: 12000, force: true});
   const fc = await w;
   if (fc) await fc.setFiles(files);
   await p.waitForTimeout(5000);
@@ -123,27 +127,54 @@ for (const c of news) {
 }
 if (!p && news.length) p = news[0];
 if (!p) return {err: "composer page missing"};
-let refOk = false, lastErr = null;
-for (let k = 0; k < 2 && !refOk; k++) {
-  try { await vid.waitForFunction(t => document.title.includes(t), KEY, {timeout: 15000}); } catch (e) { lastErr = "title"; }
+// 本地大文件（file:// 的 mp4）加载后 document.title 常为空，等标题纯属浪费。
+// 关键是让视频真正进入播放态：模型「跟随」标签页时才能拿到解码后的画面。
+await vid.waitForTimeout(4000);
+const playState = await vid.evaluate(async () => {
+  const v = document.querySelector("video");
+  if (!v) return {noVideo: true};
+  try {
+    v.muted = true;
+    v.currentTime = Math.min(600, (v.duration || 600) * 0.1);
+    await v.play();
+    await new Promise(r => setTimeout(r, 2500));
+    v.pause();
+    return {ok: true, dur: Math.round(v.duration), size: [v.videoWidth, v.videoHeight], t: Math.round(v.currentTime)};
+  } catch (e) { return {err: String(e).slice(0, 100)}; }
+});
+await vid.waitForTimeout(1500);
+let refOk = false, lastErr = null, how = null;
+for (let k = 0; k < 3 && !refOk; k++) {
   try {
     const bx = p.locator("[role=textbox]").first();
     await bx.click({timeout: 10000});
+    await p.keyboard.press("Control+a").catch(() => {});
+    await p.keyboard.press("Backspace").catch(() => {});
     await p.keyboard.type("@");
-    await p.waitForTimeout(1800);
+    await p.waitForTimeout(2200);
     await p.keyboard.type(KEY);
-    await p.waitForTimeout(2400);
-    await p.getByText(TITLE, {exact: false}).first().click({timeout: 8000});
-    refOk = true;
+    await p.waitForTimeout(3200);
+    // @ 下拉是浮层：直接 click 会因 actionability（stable/receives events）判定超时，
+    // 必须先拿 boundingBox 再用鼠标坐标点。
+    const item = p.locator("div.truncate", {hasText: TITLE}).first();
+    const bb = await item.boundingBox({timeout: 6000});
+    if (!bb) throw new Error("dropdown item has no box");
+    await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await p.waitForTimeout(300);
+    await p.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await p.waitForTimeout(2000);
+    how = "coord";
+    refOk = await p.evaluate(t => (document.body.innerText || "").includes(t), TITLE);
+    if (!refOk) throw new Error("coord click did not attach ref");
   } catch (e) {
-    lastErr = String(e).slice(0, 120);
+    lastErr = String(e).slice(0, 140);
     await p.keyboard.press("Escape").catch(() => {});
     await p.waitForTimeout(1500);
   }
 }
 await p.waitForTimeout(1200);
 const body = await p.evaluate(() => (document.body.innerText || "").slice(0, 400));
-return {refOk, lastErr, hasMp4: body.includes(TITLE), body};
+return {refOk, how, lastErr, playState, hasMp4: body.includes(TITLE), body};
 """
 
 JS_STEP3 = r"""const LESSON = __LESSON__;
@@ -188,6 +219,9 @@ await p.evaluate(({b64}) => {
   const text = new TextDecoder().decode(bytes);
   const el = document.querySelector("[role=textbox]");
   el.focus();
+  // 复用同一个 composer 时（--steps 3）里面可能残留上一版超长文本，先清空再灌
+  document.execCommand("selectAll", false, null);
+  document.execCommand("delete", false, null);
   document.execCommand("insertText", false, text);
 }, {b64: B64});
 await p.waitForTimeout(2000);
@@ -197,8 +231,10 @@ try {
   sent = true;
 } catch (e) { err = String(e).slice(0, 200); }
 await p.waitForTimeout(14000);
-const body = await p.evaluate(() => (document.body.innerText || "").slice(-400));
-return {sent, err, model: modelNow, url: p.url(), cancelled: body.includes("任务已取消"), tail: body.replace(/\s+/g, " ").slice(-160)};
+const full = await p.evaluate(() => document.body.innerText || "");
+const body = full.slice(-400);
+return {sent, err, model: modelNow, url: p.url(), cancelled: body.includes("任务已取消"),
+        attached: full.includes(TXTNAME), tail: body.replace(/\s+/g, " ").slice(-160)};
 """
 
 
@@ -288,7 +324,8 @@ def main() -> None:
             raise SystemExit(f"参考文件不存在：{r}")
 
     b64 = base64.b64encode(prompt.encode("utf-8")).decode("ascii")
-    tag = time.strftime("%m%d%H%M")
+    # 必须带秒：同一 requestId 复用会直接返回旧回执，不会重跑
+    tag = time.strftime("%m%d%H%M%S")
     # requestId \u5fc5\u987b\u662f\u8def\u5f84\u5b89\u5168\u7684 ASCII\uff0c\u4e2d\u6587\u8bfe\u6b21\u540d\u4e00\u5f8b\u9000\u5316\u4e3a lesson
     slug = re.sub(r"[^0-9A-Za-z]+", "", lesson)[-12:] or "lesson"
 

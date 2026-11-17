@@ -155,6 +155,77 @@ await h.setInputFiles("C:/path/to/lecture.mp3");
 
 **处置**：用 `document.execCommand("insertText", false, text)`，文本经 base64 传入，避免引号/换行导致 JS 语法错误。
 
+### 输入框有 20 000 字符硬上限（超限静默失败）
+
+**判据**：`insertText` 返回了、`Run` 也点了，但页面仍停在 `https://web.tabbit.com/newtab`，
+输入框右下角计数器显示 `36671/20000` 之类；不报错、不弹窗，**只是不发出去**。
+
+**根因**：Tabbit composer 对单条消息有 20 000 字符上限，超限时 Run 被静默拒绝。
+
+**处置**：
+
+1. 提交前先算字数（Python 里 `len(open(p,encoding='utf-8').read())`），**留 1 000 字余量**。
+2. 超了不要把素材全塞进 prompt。优先级：任务书 → 老师笔记逐页要点 → 语音稿精编
+   （课堂脉络 + 时间戳 + 可直接引用的原话摘录），原始逐句语音稿不进 prompt。
+   实测 2.5 小时的课压到 4 500 字的「语音稿精编」即可覆盖全部定理、证明步骤与例题数据。
+3. 复用已挂好附件/视频引用的页面重发时（`--steps 3`），灌之前必须先清空 composer，
+   否则上一版残留会叠在上面继续超限：
+
+```js
+el.focus();
+document.execCommand("selectAll", false, null);
+document.execCommand("delete", false, null);
+document.execCommand("insertText", false, text);
+```
+
+4. STEP3 的返回值里加一个 `attached` 字段（`full.includes(附件文件名)`）和 `url`，
+   用它们判定「到底发没发出去」，不要只看 `sent: true`。
+
+### 任务模式 agent 读不到 `file://` 视频标签页
+
+**现象**：视频已经按规范拖进浏览器、标签页确实存在（可在页面列表里看到
+`file:///.../xx_board.mp4`），但 agent 回报「视频标签页不在可操作页面集合中，
+历史为空，截图也超时」，随后卡在「我先记录这个阻塞点」。
+
+**根因**：任务模式 agent 的页面集合只包含它自己开的会话页；用户手动打开的
+`file://` 本地页不在集合内，既不能截图也不能取 `currentTime`。
+
+**处置**：
+
+1. **别指望 agent 自己抽帧**。板书线由本地 ffmpeg 抽帧、人/AI 直接看，结论写进 prompt。
+2. 把「沙箱里看不到附件，不要去找」写进 prompt，否则模型会花大量步骤全盘搜索 mp4/txt/pdf
+   最后报告素材缺失。
+3. 语音稿同理：不要让模型去沙箱找 txt，把清洗后语音稿的**精编版内联进 prompt**。
+4. 交付说明里如实记录素材边界（哪条线是逐帧实看、哪条线是笔记+语音交叉整理）。
+
+### 会话页 `waitUntil: "networkidle"` 永远等不到
+
+**现象**：`page.goto(sessionUrl, {waitUntil:"networkidle"})` 60 秒超时。
+
+**根因**：会话页是长连接流式渲染，网络永远不会 idle。
+
+**处置**：
+
+```js
+await p.goto(url, {waitUntil: "domcontentloaded", timeout: 40000});
+await p.waitForTimeout(12000);
+for (let i = 0; i < 8; i++) { await p.mouse.wheel(0, 2000); await p.waitForTimeout(400); }
+// 再用 document.body.innerText 判断 running / 任务已取消 / pdfReady
+```
+
+### 会话页发消息 / 取消任务只能按坐标点
+
+**现象**：会话页没有 `Run` 按钮；`getByRole("button", {name:"取消"})` 拿到空；
+补发的文字进了输入框却发不出去。
+
+**处置**：
+
+- 输入框右下角是一个 **32×32 的方块**：空闲时是**橙色停止键**（点 = 取消任务），
+  输入框有文字时变成**上箭头**（点 = 发送）。实测坐标约 `(1062, 794)`（1080p 窗口）。
+- 先截图确认方块当前形态再点，不要盲点；点完用 `innerText` 是否出现「任务已取消」
+  或 `composerLen` 是否归零来验证。
+- 补发消息后一定要回读 `composerLen` 与消息出现次数，确认不是「还留在输入框」。
+
 ### 任务被平台自动取消
 
 **判据**：页面出现「任务已取消」。
