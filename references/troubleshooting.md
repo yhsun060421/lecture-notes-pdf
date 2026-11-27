@@ -187,16 +187,55 @@ document.execCommand("insertText", false, text);
 `file:///.../xx_board.mp4`），但 agent 回报「视频标签页不在可操作页面集合中，
 历史为空，截图也超时」，随后卡在「我先记录这个阻塞点」。
 
-**根因**：任务模式 agent 的页面集合只包含它自己开的会话页；用户手动打开的
+**根因**：云端任务的页面集合只包含它自己开的会话页；用户手动打开的
 `file://` 本地页不在集合内，既不能截图也不能取 `currentTime`。
 
-**处置**：
+**正确做法（2026-11 版 UI）**：改用**本地任务 + 视频页右上角 Chat 面板**——
+把视频拖进 Tabbit 播放，点右上角「Chat」打开右侧面板，模式选「本地任务」，
+在该面板里发起任务。详见 SKILL.md §5.5.1。云端任务无论怎么 @ 引用视频，都是无效的。
 
-1. **别指望 agent 自己抽帧**。板书线由本地 ffmpeg 抽帧、人/AI 直接看，结论写进 prompt。
+**兜底**（没有额度、或面板不可用时）：
+
+1. 板书线由本地 ffmpeg 抽帧、人/AI 直接看，结论写进 prompt。
 2. 把「沙箱里看不到附件，不要去找」写进 prompt，否则模型会花大量步骤全盘搜索 mp4/txt/pdf
    最后报告素材缺失。
 3. 语音稿同理：不要让模型去沙箱找 txt，把清洗后语音稿的**精编版内联进 prompt**。
 4. 交付说明里如实记录素材边界（哪条线是逐帧实看、哪条线是笔记+语音交叉整理）。
+
+### 周额度用尽（2026-11 新增，最容易误判成「脚本坏了」）
+
+**现象**：任务书发出去了、会话也建了，但模型迟迟不产出；或会话里出现
+「本周用量已用尽 用量将在 mm/dd HH:00 恢复，在此之前仍可免费使用默认模型回答」；
+本地任务则回「当前模型用量已用尽。请增加额度或等待用量恢复后发送『继续』」。
+此时 agent 仍会继续在沙箱里改 HTML，但**产物落不了盘**，给出的下载链接是拼接的，实际 404。
+
+**查法**（浏览器里带登录态）：
+
+```js
+fetch("/api/commerce/quota/v1/usage?user_id=<你的 user_id>")
+// {"usage_percentage":"100.00%","remaining_reset_hours":"47.5", ...}
+```
+
+**处置**：额度 100% 时不要再提交新任务，也不要相信模型给的 `cdn.tabbit.ai/artifacts/...`
+链接（拼出来的，404）。等恢复时间到了再跑，或让用户加额度/用重置券。
+
+### 交付下载：从「生成的文件」面板拿预签名链接（2026-11 版）
+
+**现象**：`fetch_pdf.py` 报 `no-card`；会话里给的 `cdn.tabbit.ai/artifacts/<文件名>.pdf` 直接
+curl 返回 404（COS 里是 `NoSuchKey`）。
+
+**真正可用的路径**：会话页底部「生成的文件」面板，每行有「新标签页打开 / 下载」两个图标按钮。
+直接点会跳到 `chrome-extension://…/viewer.html?file=<预签名 COS URL>`，把 `file=` 后面的
+URL 取出来就能下载：
+
+```js
+// 先挂钩子，再点该行的按钮，避免依赖坐标
+window.__urls = [];
+window.open = u => { window.__urls.push(String(u)); return null; };
+document.querySelectorAll("...")  // 找到以文件名开头的行，点击其 button
+// 过滤 __urls 里含 myqcloud 的项，decodeURIComponent 后取 file= 之后的部分
+```
+
 
 ### 会话页 `waitUntil: "networkidle"` 永远等不到
 

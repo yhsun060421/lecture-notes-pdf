@@ -75,23 +75,46 @@ try {
   await p.mouse.click(57, 356);
 }
 await p.waitForTimeout(1500);
-try {
-  await p.getByText("任务", {exact: true}).first().click({timeout: 8000});
-} catch (e) {
-  await p.getByText("生成文件、操作网页和长程任务。", {exact: false}).first().click({timeout: 12000});
+// 2026-11 起模式菜单拆成「对话 / 本地任务 / 云端任务 / 深度研究」，
+// 旧的「任务」「生成文件、操作网页和长程任务。」文案已不存在。云端任务才是沙箱里跑长任务的模式。
+let modeOk = false;
+for (const label of ["云端任务", "任务", "生成文件、操作网页和长程任务。"]) {
+  try {
+    await p.getByText(label, {exact: label === "任务"}).first().click({timeout: 6000});
+    modeOk = true;
+    break;
+  } catch (e) { /* 试下一个 */ }
+}
+if (!modeOk) {
+  await p.getByText("云端任务", {exact: false}).first().click({timeout: 12000});
 }
 await p.waitForTimeout(2000);
 
 // 一次上传：语音稿 + 所有参考文件；缺哪个补哪个
+// 2026-11 版面板把「上传本地文件」做成了不可点的文本节点，getByText 必超时；
+// 直接对面板里隐藏的 input[type=file] 调 setInputFiles 最稳。
 async function uploadOne(files) {
-  await p.locator("button[aria-label='添加引用内容']").click({timeout: 15000});
-  await p.waitForTimeout(1600);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await p.locator("button[aria-label='添加引用内容']").click({timeout: 15000}).catch(() => {});
+    await p.waitForTimeout(2500);
+    const inp = p.locator("input[type=file]");
+    const ok = await inp.last().waitFor({state: "attached", timeout: 8000}).then(() => true).catch(() => false);
+    if (ok) {
+      await inp.last().setInputFiles(files, {timeout: 40000}).catch(() => {});
+      await p.waitForTimeout(6000);
+      const b = await p.evaluate(() => document.body.innerText || "");
+      if (b.includes(base(files[0]))) return true;
+    }
+    // 面板可能挡着，按 Esc 收起后再试
+    await p.keyboard.press("Escape").catch(() => {});
+    await p.waitForTimeout(1200);
+  }
+  const inp = p.locator("input[type=file]");
+  // 兜底：旧版走 filechooser
   const w = p.waitForEvent("filechooser", {timeout: 12000}).catch(() => null);
-  // 标签页多的时候 @ 候选列表很长，「上传本地文件」被挤到面板底部，
-  // 普通 click 的可见性/稳定性检查会超时，先滚到位再强制点。
   const up = p.getByText("上传本地文件", {exact: true}).first();
   await up.scrollIntoViewIfNeeded({timeout: 5000}).catch(() => {});
-  await up.click({timeout: 12000, force: true});
+  await up.click({timeout: 12000, force: true}).catch(() => {});
   const fc = await w;
   if (fc) await fc.setFiles(files);
   await p.waitForTimeout(5000);
@@ -195,7 +218,8 @@ const modelNow = await p.evaluate(async () => {
   const trg = findTrigger();
   if (!trg) return "no-trigger";
   const before = trg.innerText.trim();
-  if (before === "DeepSeek-V4.1-Flash") return before;
+  // 新版按钮文案是「DeepSeek-V4.1-Flash\n高」这种带推理档位的，用前缀判断，别再点一次下拉
+  if (before.startsWith("DeepSeek-V4.1-Flash")) return before;
   trg.click();
   await sleep(900);
   for (let i = 0; i < 12; i++) {
@@ -225,11 +249,32 @@ await p.evaluate(({b64}) => {
   document.execCommand("insertText", false, text);
 }, {b64: B64});
 await p.waitForTimeout(2000);
+// 长提示词会把 composer 撑到几千像素高，Run 被顶出视口；先限高再点
+await p.evaluate(() => {
+  const tb = document.querySelector("[role=textbox]");
+  let el = tb;
+  for (let i = 0; i < 6 && el; i++) {
+    if (el.scrollHeight > 400) { el.style.maxHeight = "220px"; el.style.overflowY = "auto"; }
+    el = el.parentElement;
+  }
+});
+await p.waitForTimeout(500);
 let sent = false, err = null;
 try {
   await p.getByRole("button", {name: "Run", exact: true}).first().click({timeout: 10000});
   sent = true;
-} catch (e) { err = String(e).slice(0, 200); }
+} catch (e) {
+  err = String(e).slice(0, 200);
+  // 模式可能被切回「对话」（没有 Run 按钮）：重新选云端任务再点一次
+  try {
+    await p.locator("button[aria-label='选择输入模式']").click({timeout: 8000});
+    await p.waitForTimeout(1200);
+    await p.getByText("云端任务", {exact: false}).first().click({timeout: 6000});
+    await p.waitForTimeout(1500);
+    await p.getByRole("button", {name: "Run", exact: true}).first().click({timeout: 10000});
+    sent = true; err = null;
+  } catch (e2) { err += " | retry: " + String(e2).slice(0, 160); }
+}
 await p.waitForTimeout(14000);
 const full = await p.evaluate(() => document.body.innerText || "");
 const body = full.slice(-400);
